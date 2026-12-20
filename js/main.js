@@ -1,21 +1,50 @@
-/* Михайловск — Уральская Швейцария. Скрипты: мобильное меню, лайтбокс, анимации. */
 (function () {
   "use strict";
 
-  /* ---- мобильное меню ---- */
-  var header = document.querySelector(".site-header");
-  var toggle = document.querySelector(".nav-toggle");
-  if (header && toggle) {
-    toggle.addEventListener("click", function () {
-      header.classList.toggle("open");
-      toggle.setAttribute("aria-expanded", header.classList.contains("open"));
+  if (window.location.hash && window.location.hash.length > 1) {
+    var scrollToHash = function () {
+      var target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+      if (!target) return;
+      var h = document.querySelector(".site-header");
+      var offset = h ? h.offsetHeight + 12 : 84;
+      var top = target.getBoundingClientRect().top + window.scrollY - offset;
+      document.documentElement.style.scrollBehavior = "auto";
+      window.scrollTo(0, Math.max(0, top));
+      document.documentElement.style.scrollBehavior = "";
+      target.querySelectorAll(".reveal").forEach(function (el) { el.classList.add("is-visible"); });
+    };
+    scrollToHash();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(scrollToHash);
+    }
+    window.addEventListener("load", function () {
+      scrollToHash();
+      setTimeout(scrollToHash, 150);
     });
   }
 
-  /* ---- лайтбокс для галереи ----
-     Работает по элементам <figure data-full="..." data-cap="...">.
-     Масштаб: колесо мыши или щипок, двойное нажатие — приблизить/вернуть,
-     при увеличении картинку можно перетаскивать. */
+  var header = document.querySelector(".site-header");
+  var toggle = document.querySelector(".nav-toggle");
+  if (header && toggle) {
+    var setMenu = function (open) {
+      header.classList.toggle("open", open);
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.textContent = open ? "Закрыть" : "Меню";
+    };
+    toggle.addEventListener("click", function () {
+      setMenu(!header.classList.contains("open"));
+    });
+    header.addEventListener("click", function (e) {
+      if (e.target.closest(".site-nav a")) setMenu(false);
+    });
+    document.addEventListener("click", function (e) {
+      if (header.classList.contains("open") && !e.target.closest(".site-header")) setMenu(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && header.classList.contains("open")) setMenu(false);
+    });
+  }
+
   var lb = document.createElement("div");
   lb.className = "lb";
   lb.innerHTML =
@@ -34,13 +63,12 @@
   var group = [];
   var current = 0;
 
-  /* масштаб и сдвиг: визуальный центр картинки = base + (tx, ty),
-     base — положение без трансформации, замеряется при scale = 1 */
   var SCALE_MAX = 5;
   var scale = 1, tx = 0, ty = 0;
   var baseCx = 0, baseCy = 0;
   var pointers = new Map();
   var pinchPrev = null;
+  var swipeStart = null;
   var moved = false;
   var lastTap = 0, lastTapX = 0, lastTapY = 0;
   var lastPointerType = "";
@@ -50,7 +78,6 @@
     lbImg.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
   }
 
-  /* на время непрерывного жеста отключаем плавную анимацию трансформа */
   function noAnim() {
     lbImg.style.transition = "none";
     clearTimeout(animTimer);
@@ -69,8 +96,6 @@
     baseCy = r.top + r.height / 2;
   }
 
-  /* картинка не уезжает за пределы экрана: когда она меньше окна — остаётся
-     целиком видимой, когда больше — всегда закрывает окно без щелей */
   function clampPan() {
     var vw = window.innerWidth, vh = window.innerHeight;
     var hx = lbImg.offsetWidth * scale / 2;
@@ -116,7 +141,6 @@
     lbIdx.textContent = (current + 1) + " / " + group.length;
   }
 
-  /* размер и центр замеряем, когда новая картинка уже отрисована */
   lbImg.addEventListener("load", function () {
     if (scale === 1 && tx === 0 && ty === 0) measureBase();
   });
@@ -137,7 +161,6 @@
     lbImg.src = "";
   }
 
-  /* --- масштаб колесом (к точке под курсором) --- */
   lb.addEventListener("wheel", function (e) {
     if (!lb.classList.contains("open")) return;
     e.preventDefault();
@@ -146,12 +169,12 @@
     zoomAt(e.clientX, e.clientY, Math.pow(1.0022, -d));
   }, { passive: false });
 
-  /* --- перетаскивание и щипок --- */
   lb.addEventListener("pointerdown", function (e) {
     if (!lb.classList.contains("open") || e.target.closest(".lb button")) return;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     moved = false;
     if (pointers.size === 2) {
+      swipeStart = null;
       var pts = Array.prototype.slice.call(pointers.values());
       pinchPrev = {
         dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y),
@@ -159,7 +182,10 @@
         my: (pts[0].y + pts[1].y) / 2
       };
     } else if (scale > 1) {
+      swipeStart = null;
       lb.classList.add("is-dragging");
+    } else if (e.pointerType !== "mouse") {
+      swipeStart = { x: e.clientX, y: e.clientY, t: Date.now() };
     }
   });
 
@@ -198,8 +224,19 @@
     if (pointers.size < 2) pinchPrev = null;
     if (pointers.size === 0) lb.classList.remove("is-dragging");
     lastPointerType = e.pointerType;
-    /* двойной тап пальцем/стилусом: приблизить к точке или вернуть как было.
-       Для мыши используется событие dblclick ниже. */
+    if (swipeStart && scale === 1 && group.length > 1) {
+      var dx = e.clientX - swipeStart.x;
+      var dy = e.clientY - swipeStart.y;
+      var dt = Date.now() - swipeStart.t;
+      swipeStart = null;
+      if (dt < 500 && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        moved = true;
+        show(current + (dx < 0 ? 1 : -1));
+        return;
+      }
+    }
+    swipeStart = null;
+
     if (!moved && e.pointerType !== "mouse") {
       var now = Date.now();
       var dbl = now - lastTap < 350 &&
@@ -216,7 +253,6 @@
   lb.addEventListener("pointerup", endPointer);
   lb.addEventListener("pointercancel", endPointer);
 
-  /* двойной клик мышью по картинке */
   lb.addEventListener("dblclick", function (e) {
     if (!lb.classList.contains("open")) return;
     if (!e.target.closest(".lb img")) return;
@@ -237,7 +273,7 @@
     if (e.target.closest(".lb .close")) closeLb();
     if (e.target.closest(".lb .prev")) show(current - 1);
     if (e.target.closest(".lb .next")) show(current + 1);
-    if (moved) { moved = false; return; } /* после перетаскивания фон не закрывает */
+    if (moved) { moved = false; return; }
     if (e.target === lb) closeLb();
   });
 
@@ -251,8 +287,6 @@
     if (e.key === "0" && scale > 1) animZoom(baseCx, baseCy, 1 / scale);
   });
 
-  /* ---- плавное появление блоков при прокрутке ----
-     Класс reveal добавляется скриптом, поэтому без JS всё просто видно. */
   var reduceMotion = window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -274,8 +308,7 @@
     ".masonry > figure",
     ".table",
     ".form-note",
-    ".poi .item",
-    ".cta-strip .in > *"
+    ".poi .item"
   ].join(",")));
 
   var seen = new Set();
@@ -288,7 +321,7 @@
   if (!reduceMotion && "IntersectionObserver" in window) {
     var byParent = new Map();
     revealTargets.forEach(function (el) {
-      var fadeOnly = el.closest(".masonry") !== null; /* в колонках — только прозрачность */
+      var fadeOnly = el.closest(".masonry") !== null;
       el.classList.add("reveal");
       if (fadeOnly) el.classList.add("reveal-fade");
       var parent = el.parentElement;
@@ -308,5 +341,55 @@
 
     revealTargets.forEach(function (el) { io.observe(el); });
   }
-  /* без observer или при reduced-motion блоки остаются видимыми по умолчанию */
+
+  var visitForm = document.getElementById("visit-form");
+  if (visitForm) {
+    var MAX_PROFILE_URL = "";
+    var visitStatus = visitForm.querySelector(".form-status");
+
+    var fieldVal = function (sel) {
+      var node = visitForm.querySelector(sel);
+      return node ? node.value.trim() : "";
+    };
+
+    visitForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var wants = Array.prototype.map.call(
+        visitForm.querySelectorAll('input[name="visit"]:checked'),
+        function (cb) { return cb.value; }
+      );
+      var lines = ["Здравствуйте! Хочу приехать в Михайловск."];
+      var name = fieldVal('[name="name"]');
+      var phone = fieldVal('[name="phone"]');
+      var when = fieldVal('[name="when"]');
+      var msg = fieldVal('[name="msg"]');
+      if (name) lines.push("Имя: " + name);
+      if (phone) lines.push("Телефон: " + phone);
+      if (wants.length) lines.push("Хотим посетить: " + wants.join(", "));
+      if (when) lines.push("Даты: " + when);
+      if (msg) lines.push("Комментарий: " + msg);
+
+      var text = lines.join("\n");
+      var url = MAX_PROFILE_URL || ("https://max.ru/:share?text=" + encodeURIComponent(text));
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(function () {});
+      }
+
+      window.open(url, "_blank", "noopener");
+      if (visitStatus) {
+        visitStatus.textContent = "";
+        visitStatus.appendChild(document.createTextNode(
+          "Анкета открылась в MAX (текст также скопирован) — выберите контакт +7 (950) 633-91-50 и нажмите «отправить». "));
+        var manual = document.createElement("a");
+        manual.href = url;
+        manual.target = "_blank";
+        manual.rel = "noopener";
+        manual.textContent = "Не открылось? Открыть MAX вручную.";
+        visitStatus.appendChild(manual);
+        visitStatus.appendChild(document.createTextNode(
+          " Или позвоните: +7 (950) 633-91-50."));
+      }
+    });
+  }
 })();
